@@ -5,7 +5,7 @@
   service_role 키는 절대 여기에 넣지 마세요.
 */
 window.TRPG_CONFIG = {
-  SUPABASE_URL: "https://ekbqdjrhhegzrmqhbjff.supabase.co/rest/v1/",
+  SUPABASE_URL: "https://ekbqdjrhhegzrmqhbjff.supabase.co",
   SUPABASE_ANON_KEY: "sb_publishable_-qv-c3o-fuWjv_L0ZMRa1w_7EmAiJKo",
 
   // 첫 화면에 보이는 사이트 이름
