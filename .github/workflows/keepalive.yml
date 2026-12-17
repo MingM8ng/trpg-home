@@ -1,0 +1,21 @@
+# (선택) Supabase 무료 프로젝트가 일주일간 접속이 없어 일시 정지되는 걸 막는 자동 접속
+# GitHub 저장소 > Settings > Secrets and variables > Actions 에
+# SUPABASE_URL, SUPABASE_ANON_KEY 두 개를 등록하면 3일마다 한 번씩 조용히 접속해요.
+name: keep-supabase-awake
+on:
+  schedule:
+    - cron: "17 3 */3 * *"
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          curl -fsS "$SUPABASE_URL/rest/v1/sites?select=id&limit=1" \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY" > /dev/null
+          echo "ok"
