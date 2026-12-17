@@ -621,7 +621,7 @@ async function connect(){
  try{
   const {data:{session}}=await withTimeout(SB.auth.getSession(),15000);ME=session?.user||null;
   if(ME){const {data,error}=await SB.from('sites').select('*').eq('owner',ME.id).maybeSingle();if(error)throw error;MYSITE=data||null;
-   const pend=ls('trpga:pendingSlug');if(!MYSITE&&pend){const {data:d2}=await SB.from('sites').insert({owner:ME.id,slug:pend}).select().single();if(d2){MYSITE=d2;ls('trpga:pendingSlug',null)}}}
+   const pend=ls('trpga:pendingSlug');if(!MYSITE&&pend&&pend.slug){try{MYSITE=await createSite(pend.slug,pend.code);ls('trpga:pendingSlug',null)}catch(e){}}}
   const q=slugQ();
   if(q){const {data,error}=await SB.from('sites').select('*').eq('slug',q).maybeSingle();if(error)throw error;if(!data){mode='nosite';return}SITE=data}
   else if(MYSITE){SITE=MYSITE;history.replaceState(null,'','?u='+encodeURIComponent(MYSITE.slug)+location.hash)}
@@ -783,17 +783,19 @@ function renderBanner(){
 window.addEventListener('hashchange',()=>{while(STACK.length)STACK[STACK.length-1].close(true);render()});
 
 /* ============ landing & account ============ */
+const siteErr=e=>{const m=String(e?.message||e);return /bad_invite_code/.test(m)?'초대 코드가 맞지 않거나 이미 다 쓴 코드예요.':/duplicate|unique/i.test(m)?'이미 쓰는 주소예요. 다른 이름을 골라 주세요.':/already_has_site/.test(m)?'이 계정에는 이미 홈이 있어요.':/create_site|function/i.test(m)?'초대 코드 기능이 아직 설치되지 않았어요 (invite-codes.sql).':m};
+async function createSite(slug,code){const {data,error}=await SB.rpc('create_site',{p_slug:slug,p_code:code});if(error)throw error;return Array.isArray(data)?data[0]:data}
 function renderLanding(){
  const v=$('#view');$('#banner').innerHTML='';$('#since').innerHTML='';
  if(mode==='error'){v.innerHTML=`<div class="empty" style="padding:80px 20px">${ic('cloud-off')}<b>홈을 불러오지 못했어요</b><p>${esc(loadErr)}</p><button class="btn pr" onclick="location.reload()">${ic('refresh-cw')}다시 시도</button></div>`;return}
  if(mode==='nosite'){v.innerHTML=`<div class="empty" style="padding:80px 20px">${ic('search-x')}<b>‘${esc(slugQ())}’ 주소의 홈이 없어요</b><p>주소가 바뀌었거나 삭제된 홈일 수 있어요.</p><a class="btn" href="${esc(location.pathname)}">처음으로</a></div>`;return}
  if(ME&&!MYSITE){v.innerHTML=`<section class="land"><h1>내 홈 주소를 정해 주세요</h1><p>링크 끝에 붙는 이름이에요. 영문 소문자, 숫자, 하이픈(-)만 쓸 수 있고 나중에 바꿀 수 있어요.</p>
-  <form class="form" id="slugf" novalidate style="max-width:420px"><div class="fld" id="w-slug"><label for="sl-in">주소 이름</label><input id="sl-in" placeholder="예: tomomo" autocapitalize="off" autocomplete="off" spellcheck="false"></div><p class="hint" id="sl-prev"></p><div class="pa"><button class="btn pr" type="submit">${ic('check')}홈 만들기</button><button class="btn ghost" type="button" data-act="logout">로그아웃</button></div></form></section>`;
+  <form class="form" id="slugf" novalidate style="max-width:420px"><div class="fld"><label for="sl-code">초대 코드</label><input id="sl-code" autocapitalize="off" autocomplete="off" spellcheck="false"></div><div class="fld" id="w-slug"><label for="sl-in">주소 이름</label><input id="sl-in" placeholder="예: tomomo" autocapitalize="off" autocomplete="off" spellcheck="false"></div><p class="hint" id="sl-prev"></p><div class="pa"><button class="btn pr" type="submit">${ic('check')}홈 만들기</button><button class="btn ghost" type="button" data-act="logout">로그아웃</button></div></form></section>`;
   const inp=$('#sl-in'),pv=$('#sl-prev');inp.oninput=()=>{pv.textContent=inp.value?siteLink(inp.value.toLowerCase()):''};
   $('#slugf').onsubmit=async e=>{e.preventDefault();const s=inp.value.trim().toLowerCase();if(!SLUG_RE.test(s)){toast('영문 소문자·숫자·하이픈으로 2~30자를 입력해 주세요.',{err:1});return}
-   const {data,error}=await SB.from('sites').insert({owner:ME.id,slug:s}).select().single();if(error){toast(/duplicate|unique/i.test(error.message)?'이미 쓰는 주소예요. 다른 이름을 골라 주세요.':'만들지 못했어요: '+error.message,{err:1});return}
-   location.href='?u='+encodeURIComponent(data.slug)};icons();return}
- v.innerHTML=`<section class="land"><h1>${esc(CFG.SITE_TITLE||'TRPG 미니홈')}</h1><p>성향표, 세션 캘린더, 탐사자 기록을 한곳에 모아 링크 하나로 보여주는 나만의 TRPG 홈이에요. 편집은 주인만, 링크를 받은 사람은 로그인 없이 구경만 할 수 있어요.</p>
+   const code=$('#sl-code').value.trim();if(!code){toast('초대 코드를 입력해 주세요.',{err:1});return}
+   try{const d=await createSite(s,code);location.href='?u='+encodeURIComponent(d.slug)}catch(e){toast(siteErr(e),{err:1})}};icons();return}
+ v.innerHTML=`<section class="land"><h1>${esc(CFG.SITE_TITLE||'TRPG 미니홈')}</h1><p>성향표, 세션 캘린더, 탐사자 기록을 한곳에 모아 링크 하나로 보여주는 나만의 TRPG 홈이에요. 편집은 주인만, 링크를 받은 사람은 로그인 없이 구경만 할 수 있어요.${CFG.ALLOW_SIGNUP===false?'':'<br>새 홈은 초대 코드가 있어야 만들 수 있어요.'}</p>
  <div class="pa"><button class="btn pr" data-act="login">${ic('log-in')}로그인</button>${CFG.ALLOW_SIGNUP===false?'':`<button class="btn" data-act="signup">${ic('sparkles')}내 홈 만들기</button>`}</div></section>`;
 }
 function openAuth(tab){
@@ -801,7 +803,7 @@ function openAuth(tab){
  const m=modal({title:tab==='signup'?'내 홈 만들기':'로그인',size:'sm',body:`<form class="form" id="authf" novalidate>
  <div class="fld"><label for="au-email">이메일</label><input id="au-email" type="email" autocomplete="email" autofocus></div>
  <div class="fld"><label for="au-pw">비밀번호</label><input id="au-pw" type="password" autocomplete="${tab==='signup'?'new-password':'current-password'}" minlength="8"></div>
- ${tab==='signup'?`<div class="fld"><label for="au-slug">홈 주소 이름</label><input id="au-slug" placeholder="예: tomomo" autocapitalize="off" spellcheck="false"><span class="hint">영문 소문자·숫자·하이픈, 2~30자</span></div>`:''}
+ ${tab==='signup'?`<div class="fld"><label for="au-code">초대 코드</label><input id="au-code" autocapitalize="off" autocomplete="off" spellcheck="false"><span class="hint">홈 주인에게 받은 코드를 입력해 주세요</span></div><div class="fld"><label for="au-slug">홈 주소 이름</label><input id="au-slug" placeholder="예: tomomo" autocapitalize="off" spellcheck="false"><span class="hint">영문 소문자·숫자·하이픈, 2~30자</span></div>`:''}
  <p class="hint" id="au-st"></p>
  ${tab==='signup'?`<button class="lnk" type="button" data-sw="login">이미 계정이 있어요 · 로그인</button>`:`${allowSign?`<button class="lnk" type="button" data-sw="signup">처음이에요 · 내 홈 만들기</button>`:''}<button class="lnk" type="button" data-reset>비밀번호를 잊었어요</button>`}</form>`,
  foot:`<button class="btn" data-cancel>취소</button><button class="btn pr" data-go>${tab==='signup'?'가입하고 만들기':'로그인'}</button>`});
@@ -815,10 +817,13 @@ function openAuth(tab){
   const btn=ev.currentTarget;btn.disabled=true;st.textContent='';
   try{
    if(tab==='signup'){const s=$('#au-slug',m.el).value.trim().toLowerCase();if(!SLUG_RE.test(s)){st.textContent='주소 이름은 영문 소문자·숫자·하이픈으로 2~30자예요.';btn.disabled=false;return}
+    const code=$('#au-code',m.el).value.trim();if(!code){st.textContent='초대 코드를 입력해 주세요.';btn.disabled=false;return}
+    const ok=await SB.rpc('check_invite',{p_code:code});if(ok.error){st.textContent=siteErr(ok.error);btn.disabled=false;return}if(!ok.data){st.textContent='초대 코드가 맞지 않거나 이미 다 쓴 코드예요.';btn.disabled=false;return}
     const {data:taken}=await SB.from('sites').select('id').eq('slug',s).maybeSingle();if(taken){st.textContent='이미 쓰는 주소예요. 다른 이름을 골라 주세요.';btn.disabled=false;return}
     const {data,error}=await SB.auth.signUp({email:em,password:pw});if(error)throw error;
-    if(!data.session){ls('trpga:pendingSlug',s);st.textContent='가입 확인 메일을 보냈어요. 메일의 링크를 누른 뒤 여기서 로그인하면 홈이 만들어져요.';btn.disabled=false;return}
-    const r=await SB.from('sites').insert({owner:data.user.id,slug:s}).select().single();if(r.error)throw r.error;location.href='?u='+encodeURIComponent(s);return}
+    if(!data.session){ls('trpga:pendingSlug',{slug:s,code});st.textContent='가입 확인 메일을 보냈어요. 메일의 링크를 누른 뒤 여기서 로그인하면 홈이 만들어져요.';btn.disabled=false;return}
+    try{await createSite(s,code)}catch(e){st.textContent=siteErr(e)+' 로그인한 뒤 다시 시도할 수 있어요.';btn.disabled=false;return}
+    location.href='?u='+encodeURIComponent(s);return}
    const {error}=await SB.auth.signInWithPassword({email:em,password:pw});if(error)throw error;location.reload();
   }catch(e){btn.disabled=false;st.textContent=/invalid login/i.test(e.message)?'이메일이나 비밀번호가 맞지 않아요.':/not confirmed/i.test(e.message)?'메일함에서 가입 확인 링크를 먼저 눌러 주세요.':/signups not allowed|signup.*disabled/i.test(e.message)?'지금은 새 가입을 받지 않아요.':e.message}};
 }
