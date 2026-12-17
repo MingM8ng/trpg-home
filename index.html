@@ -628,11 +628,20 @@ async function connect(){
   else{mode='landing';return}
   OWN=!!(ME&&SITE.owner===ME.id);
   S=await withTimeout(loadRecords(),20000);mode='cloud';
+  if(OWN&&Date.now()-(ls('trpga:sweep')||0)>864e5){ls('trpga:sweep',Date.now());setTimeout(()=>sweep(60).catch(()=>{}),8000)}
  }catch(e){console.error(e);mode='error';loadErr=/paused|fetch|network/i.test(String(e.message))?'저장소에 연결하지 못했어요. Supabase 프로젝트가 일시 정지되었거나 인터넷 연결이 끊겼을 수 있어요.':(e.message||String(e))}
 }
 function useLocal(msg){mode='local';OWN=true;loadErr=msg;const l=ls(LKEY);if(l)for(const c of COLS)S[c]=l[c]||{}}
 const FILE_PRE='/storage/v1/object/public/site-files/';
 async function upFile(blob,ext){if(mode!=='cloud'||!ME)return null;const path=`${ME.id}/${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}.${ext}`;const {error}=await SB.storage.from('site-files').upload(path,blob,{contentType:blob.type||undefined,cacheControl:'31536000',upsert:false});if(error)throw new Error('파일을 올리지 못했어요: '+error.message);return SB.storage.from('site-files').getPublicUrl(path).data.publicUrl}
+async function listMine(){const out=[];let off=0;for(;;){const {data,error}=await SB.storage.from('site-files').list(ME.id,{limit:1000,offset:off,sortBy:{column:'name',order:'asc'}});if(error)throw error;out.push(...(data||[]).filter(x=>x.name&&x.id!==null));if(!data||data.length<1000)break;off+=1000}return out}
+const isUsed=u=>JSON.stringify(S).includes(u);
+async function rmIfUnused(urls){try{await rmFiles((urls||[]).filter(u=>u&&!isUsed(u)))}catch(e){}}
+async function sweep(minAgeMin=30){if(mode!=='cloud'||!OWN||!ME)return {n:0,bytes:0};const L=await listMine(),all=JSON.stringify(S),now=Date.now();
+ const dead=L.filter(f=>!all.includes(ME.id+'/'+f.name)&&now-Date.parse(f.created_at||f.updated_at||'')>minAgeMin*60e3);
+ if(dead.length){const {error}=await SB.storage.from('site-files').remove(dead.map(f=>ME.id+'/'+f.name));if(error)throw error}
+ return {n:dead.length,bytes:dead.reduce((a,f)=>a+(f.metadata?.size||0),0)}}
+const fmtB=b=>!b?'0KB':b>=1048576?(b/1048576).toFixed(1)+'MB':Math.max(1,Math.round(b/1024))+'KB';
 async function rmFiles(urls){if(mode!=='cloud'||!ME)return;const paths=(urls||[]).filter(Boolean).map(u=>{const i=u.indexOf(FILE_PRE);return i>-1?decodeURIComponent(u.slice(i+FILE_PRE.length)):''}).filter(x=>x.startsWith(ME.id+'/'));if(paths.length)await SB.storage.from('site-files').remove(paths)}
 
 /* derived */
@@ -1103,7 +1112,7 @@ A.connectDoc=()=>{
  $$('[data-tab]',m.el).forEach(b=>b.onclick=()=>{$$('[data-tab]',m.el).forEach(x=>x.classList.toggle('on',x===b));$$('[data-pane]',m.el).forEach(p=>p.hidden=p.dataset.pane!==b.dataset.tab);m.el.querySelector('[data-go]').hidden=b.dataset.tab!=='g';m.el.querySelector('[data-up]').hidden=b.dataset.tab!=='f'});
  m.el.querySelector('[data-manual]').onclick=()=>{m.close(true);openManual()};
  m.el.querySelector('[data-cancel]').onclick=()=>m.close(true);
- const un=m.el.querySelector('[data-un]');if(un)un.onclick=async()=>{if(!await confirmBox({title:'성향표 연결을 해제할까요?',msg:'불러온 성향표 내용과 연결 정보가 이 홈에서 지워져요. Google 원본 문서는 그대로 남아요.',ok:'연결 해제',danger:true}))return;const b=meta().doc;await saveMeta({doc:{}});m.close(true);render();toast('연결을 해제했어요.',{undo:()=>saveMeta({doc:b})})};
+ const un=m.el.querySelector('[data-un]');if(un)un.onclick=async()=>{if(!await confirmBox({title:'성향표 연결을 해제할까요?',msg:'불러온 성향표 내용과 연결 정보가 이 홈에서 지워져요. Google 원본 문서는 그대로 남아요.',ok:'연결 해제',danger:true}))return;const b=meta().doc;await saveMeta({doc:{}});m.close(true);render();toast('연결을 해제했어요.',{undo:()=>saveMeta({doc:b})});setTimeout(()=>rmIfUnused(b.files||[]),9000)};
  m.el.querySelector('[data-up]').onclick=async ev=>{const f=$('#f-doc',m.el).files[0],st=$('#f-st',m.el);if(!f){toast('파일을 골라 주세요.',{err:1});return}
   const btn=ev.currentTarget;btn.disabled=true;st.textContent='읽는 중…';
   try{const url=$('#f-url',m.el).value.trim();
@@ -1393,6 +1402,7 @@ A.delPc=async a=>{const p=S.pcs[a.dataset.id];const n=pcEvents(p.id).length;
  for(const r of br)await del('rels',r.id);
  await del('pcs',p.id);location.hash='investigators';
  toast('탐사자를 삭제했어요.',{undo:async()=>{await put('pcs',bp);for(const e of be)await put('events',e);for(const r of br)await put('rels',r)}});
+ setTimeout(()=>rmIfUnused([bp.imageUrl,...(bp.gallery||[]).map(x=>x.imageUrl)]),9000);
 };
 A.addRel=a=>openRelForm({from:a.dataset.id});
 A.editRel=a=>openRelForm(S.rels[a.dataset.id],a.dataset.pc);
@@ -1438,9 +1448,10 @@ function openPcForm(src){
  const g=id=>$('#'+id,m.el);
  const drawGal=()=>{g('p-gal').innerHTML=gal.map((x,i)=>`<div style="position:relative"><button type="button" data-src="${esc(imgUrl(x))}" data-act="zoom" aria-label="크게 보기"><img src="${esc(imgUrl(x))}" alt=""></button><button type="button" class="ib" data-gi="${i}" aria-label="이미지 삭제" style="position:absolute;top:4px;right:4px;width:30px;height:30px;background:var(--sf)">${ic('x')}</button></div>`).join('');icons();$$('[data-gi]',m.el).forEach(b=>b.onclick=()=>{gal.splice(+b.dataset.gi,1);m.dirty=true;drawGal()})};drawGal();
  const busy=t=>{g('p-imgst').textContent=t};
- g('p-img').onchange=async e=>{const f=e.target.files[0];if(!f)return;busy('업로드 중…');try{img=await storeImage(f);g('p-prev').innerHTML=ava({...img,name:g('p-name').value});g('p-imgx').hidden=false;busy('이미지를 적용했어요');m.dirty=true}catch(err){busy(err.message||'업로드에 실패했어요');toast('이미지를 올리지 못했어요.',{err:1})}e.target.value=''};
+ g('p-img').onchange=async e=>{const f=e.target.files[0];if(!f)return;busy('업로드 중…');try{img=await storeImage(f);fresh.push(img.imageUrl);g('p-prev').innerHTML=ava({...img,name:g('p-name').value});g('p-imgx').hidden=false;busy('이미지를 적용했어요');m.dirty=true}catch(err){busy(err.message||'업로드에 실패했어요');toast('이미지를 올리지 못했어요.',{err:1})}e.target.value=''};
  g('p-imgx').onclick=()=>{img={};g('p-prev').innerHTML=ava({name:g('p-name').value});g('p-imgx').hidden=true;m.dirty=true};
- g('p-galf').onchange=async e=>{for(const f of e.target.files){try{gal.push(await storeImage(f))}catch(err){toast('이미지 하나를 올리지 못했어요.',{err:1})}}m.dirty=true;drawGal();e.target.value=''};
+ g('p-galf').onchange=async e=>{for(const f of e.target.files){try{const x=await storeImage(f);fresh.push(x.imageUrl);gal.push(x)}catch(err){toast('이미지 하나를 올리지 못했어요.',{err:1})}}m.dirty=true;drawGal();e.target.value=''};
+ const fresh=[];let saved=false;m.onClose=()=>{if(!saved)rmIfUnused(fresh)};
  const clear=bindDraft(m,'pc:'+(p.id||'new'),'#pcf');
  m.el.querySelector('[data-cancel]').onclick=()=>m.close();
  m.el.querySelector('[data-save]').onclick=async ev=>{
@@ -1452,6 +1463,7 @@ function openPcForm(src){
    const obj={...p,id:p.id||gid(),name:v('p-name'),ho:v('p-ho'),sheetUrl:v('p-sheet'),alias:v('p-alias'),gender:v('p-gender'),age:v('p-age'),job:v('p-job'),affiliation:v('p-aff'),system:v('p-sys'),status:v('p-status'),intro:v('p-intro'),personality:v('p-pers'),appearance:v('p-look'),traits:v('p-traits'),relnote:v('p-relnote'),memo:v('p-memo'),links:v('p-links'),gallery:gal,imageUrl:img.imageUrl||'',imageData:img.imageData||'',createdAt:p.createdAt||Date.now()};
    await put('pcs',obj);
    if(isNew&&(v('p-scn')||v('p-date'))){const scenarioId=await ensureScenario(v('p-scn'),v('p-sys'));await put('events',{id:gid(),title:v('p-scn')||'플레이 기록',date:v('p-date')||today(),start:'',end:'',scenarioId,system:v('p-sys'),kp:v('p-kp'),players:'',pcIds:[obj.id],results:{[obj.id]:{result:v('p-result'),status:v('p-status')}},others:v('p-with'),place:'',link:'',memo:'',status:'done',color:'',createdAt:Date.now()})}
+   saved=true;rmIfUnused([p.imageUrl,...(p.gallery||[]).map(x=>x.imageUrl),...fresh]);
    clear();m.close(true);toast(isNew?'탐사자를 등록했어요.':'저장했어요.');
    if(isNew)location.hash='pc-'+obj.id;else render();
   }catch(e){btn.disabled=false}
@@ -1463,7 +1475,7 @@ let editing=null,fontSlot='body',fontCat='전체';
 function vSettings(){
  const act=activeTheme(),m=meta(),pr=m.profile||{},custom=Object.values(S.themes).sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
  const card=t=>`<div class="pal ${t.id===act.id?'on':''}" role="button" tabindex="0" data-act="applyTheme" data-id="${esc(t.id)}" aria-pressed="${t.id===act.id}" aria-label="${esc(t.name)} 팔레트 적용"><div class="pstack">${['bg','se','pr','ac','tx'].map(k=>`<i style="background:${esc(t.colors[k])}"><span style="color:${onColor(t.colors[k])}">${esc(t.colors[k])}</span></i>`).join('')}</div><div class="pn"><span>${esc(t.name)}</span>${t.id===act.id?'<small>사용 중</small>':''}</div></div>`;
- after.push(()=>{if(editing)drawEditor();drawFonts();bindProfileForm()});
+ after.push(()=>{if(editing)drawEditor();drawFonts();bindProfileForm();drawUsage()});
  const pat=m.pattern||'dots';
  return `<header class="ttl"><div><h1>설정 <small>Settings</small></h1><p>홈 꾸미기와 데이터 관리. 이 탭은 나에게만 보여요.</p></div></header>
  ${mode==='cloud'?`<section class="ssec"><h2>내 홈 주소 · 공유</h2><p>이 링크를 공유하면 누구나 로그인 없이 볼 수 있어요. 편집 버튼과 설정 탭은 나에게만 보여요.</p><div class="card"><div class="kv"><div class="fld" style="grid-column:1/-1"><span class="flab">공유 링크</span><div class="pa" style="align-items:center"><code style="font-size:14.5px;padding:8px 12px;background:var(--soft);border-radius:10px;overflow-wrap:anywhere">${esc(siteLink(SITE.slug))}</code><button class="btn sm" data-act="copyLink">${ic('copy')}복사</button></div></div><div class="fld"><label for="s-slug">주소 이름 바꾸기</label><div class="pa"><input id="s-slug" value="${esc(SITE.slug)}" style="flex:1" autocapitalize="off" spellcheck="false"><button class="btn sm" data-act="changeSlug">바꾸기</button></div></div><div class="fld"><span class="flab">계정</span><p class="hint" style="margin:6px 0">${esc(ME?.email||'')}</p><button class="btn sm" style="align-self:flex-start" data-act="logout">${ic('log-out')}로그아웃</button></div></div></div></section>`:''}
@@ -1483,14 +1495,29 @@ function vSettings(){
   <div class="seg" style="margin-bottom:12px" role="tablist"><button data-fslot="body" class="${fontSlot==='body'?'on':''}" role="tab">본문 폰트</button><button data-fslot="head" class="${fontSlot==='head'?'on':''}" role="tab">제목 폰트</button></div>
   <div class="chipsel" id="fcat">${['전체','기본','픽셀','귀여움','빈티지','내 폰트'].map(c=>`<button data-fcat="${c}" class="${fontCat===c?'on':''}">${c}</button>`).join('')}</div>
   <div class="fgrid" id="fgrid"></div>
-  <div class="fadd"><div><b>폰트 파일 올리기</b><p>눈누 등에서 받은 .ttf · .otf · .woff · .woff2 파일을 올리면 ‘내 폰트’에 추가돼요. 상업적 이용·웹 임베딩이 허용된 폰트인지 라이선스를 확인해 주세요.</p><label class="btn sm" style="align-self:flex-start;cursor:pointer">${ic('upload')}파일 선택<input type="file" id="f-up" accept=".ttf,.otf,.woff,.woff2,font/*" hidden></label><span class="hint" id="f-upst"></span></div>
+  <div class="fadd"><div><b>폰트 파일 올리기</b><p>눈누 등에서 받은 .ttf · .otf · .woff · .woff2 파일(5MB까지)을 올리면 ‘내 폰트’에 추가돼요. 위 목록의 폰트는 저장 공간을 쓰지 않아요. 상업적 이용·웹 임베딩이 허용된 폰트인지 라이선스를 확인해 주세요.</p><label class="btn sm" style="align-self:flex-start;cursor:pointer">${ic('upload')}파일 선택<input type="file" id="f-up" accept=".ttf,.otf,.woff,.woff2,font/*" hidden></label><span class="hint" id="f-upst"></span></div>
   <div><b>Google Fonts 이름으로 추가</b><p>fonts.google.com에 있는 폰트 이름을 그대로 입력하세요. 예: Black Han Sans, Sunflower</p><div class="row"><input class="inp" id="f-gname" placeholder="폰트 이름" aria-label="Google Fonts 폰트 이름"><button class="btn sm" data-act="addGFont">추가</button></div></div></div>
  </section>
  <section class="ssec"><h2>배경 무늬</h2><p>프레임 바깥 배경이에요.</p><div class="pats">${PATTERNS.map(([k,l])=>`<button class="patc ${pat===k?'on':''}" data-act="setPat" data-p="${k}" aria-pressed="${pat===k}"><i class="pv-${k}"></i>${l}</button>`).join('')}</div></section>
  <section class="ssec"><h2>공개 범위</h2><p>${mode==='cloud'?'기록은 내 Supabase 저장소에 저장돼요. 링크를 받은 사람은 로그인 없이 성향표·캘린더·세션 기록을 볼 수 있고, 저장소 규칙상 주인 계정만 고칠 수 있어요. 일정 메모와 탐사자 메모도 방문자에게 보이니 비밀 이야기는 적지 마세요.':'지금은 이 브라우저에만 저장되고 있어요. config.js에 Supabase 정보를 넣으면 링크로 공유할 수 있어요.'}</p></section>
  <section class="ssec"><h2>데이터 관리</h2><div class="card"><div class="datarow"><button class="btn" data-act="exportData">${ic('download')}전체 백업 (JSON)</button><button class="btn" data-act="importData">${ic('upload')}백업 불러오기</button><button class="btn ghost" data-act="sample">${ic('sparkles')}예시 데이터 추가</button><span style="flex:1"></span><button class="btn danger" data-act="wipe">${ic('trash-2')}모든 데이터 삭제</button></div><p class="hint" style="padding:0 18px 16px">탐사자 ${pcs().length}명 · 일정 ${evs().length}건 · 시나리오 ${Object.keys(S.scenarios).length}개 · 관계 ${Object.keys(S.rels).length}건</p></div></section>
+ ${mode==='cloud'?`<section class="ssec"><h2>저장 공간</h2><p>무료 요금제의 파일 공간 1GB와 기록 공간 500MB는 이 사이트의 모든 홈이 나눠 써요.</p><div class="card"><div class="cb" id="usageBox"><p class="hint">계산하는 중…</p></div></div></section>`:''}
  <style>.pv-dots{background-image:radial-gradient(color-mix(in srgb,var(--tx) 18%,transparent) 1.2px,transparent 1.8px);background-size:12px 12px}.pv-grid{background-image:linear-gradient(color-mix(in srgb,var(--tx) 10%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--tx) 10%,transparent) 1px,transparent 1px);background-size:14px 14px}.pv-check{background-image:conic-gradient(color-mix(in srgb,var(--se) 30%,transparent) 25%,transparent 0 50%,color-mix(in srgb,var(--se) 30%,transparent) 0 75%,transparent 0);background-size:24px 24px}.pv-lines{background-image:repeating-linear-gradient(transparent 0 13px,color-mix(in srgb,var(--pr) 20%,transparent) 13px 14px)}.pv-stars{background-image:radial-gradient(color-mix(in srgb,var(--se) 60%,transparent) 1.5px,transparent 2px),radial-gradient(color-mix(in srgb,var(--pr) 35%,transparent) 1px,transparent 1.6px);background-size:26px 26px,13px 13px;background-position:0 0,6px 8px}</style>`;
 }
+async function drawUsage(){const box=$('#usageBox');if(!box||mode!=='cloud')return;
+ try{const L=await listMine(),all=JSON.stringify(S),rec=new Blob([all]).size;
+  const sum=f=>f.reduce((a,x)=>a+(x.metadata?.size||0),0),kind=n=>/\.(ttf|otf|woff2?)$/i.test(n)?'font':/\.json$/i.test(n)?'sheet':'img';
+  const used=L.filter(f=>all.includes(ME.id+'/'+f.name)),unused=L.filter(f=>!all.includes(ME.id+'/'+f.name));
+  const sheetImgs=new Set(((meta().doc||{}).files||[]).map(u=>u.split('/').pop()));
+  const g=k=>used.filter(f=>(sheetImgs.has(f.name)?'sheet':kind(f.name))===k),tot=sum(L);
+  const row=(l,b,c)=>`<div style="display:grid;grid-template-columns:130px minmax(0,1fr) 70px;gap:10px;align-items:center;font-size:14.5px;margin:6px 0"><span>${l}</span><span style="height:10px;border-radius:5px;background:var(--soft);overflow:hidden"><i style="display:block;height:100%;width:${Math.min(100,tot?b/tot*100:0).toFixed(1)}%;background:${c}"></i></span><b class="num" style="text-align:right">${fmtB(b)}</b></div>`;
+  if(!$('#usageBox'))return;
+  box.innerHTML=`<p style="margin:0 0 10px;font-size:15px">내 홈이 쓰는 파일 <b>${L.length}개 · ${fmtB(tot)}</b> <span class="muted">(1GB의 ${(tot/1073741824*100).toFixed(2)}%)</span> · 기록 <b>${fmtB(rec)}</b></p>
+  ${row('사진',sum(g('img')),'var(--pr)')}${row('시트 그림·데이터',sum(g('sheet')),'var(--se)')}${row('폰트',sum(g('font')),'var(--ac)')}${row('안 쓰는 파일',sum(unused),'#B0A9A4')}
+  <div class="pa" style="margin-top:12px;align-items:center"><button class="btn sm" id="sweepBtn" ${unused.length?'':'disabled'}>${ic('eraser')}안 쓰는 파일 ${unused.length}개 정리</button><span class="hint">예전 그림이나 저장하지 않고 닫은 그림이에요. 하루에 한 번은 자동으로도 정리돼요.</span></div>`;
+  icons();const sb=$('#sweepBtn');if(sb)sb.onclick=async()=>{if(!await confirmBox({title:`안 쓰는 파일 ${unused.length}개를 지울까요?`,msg:'화면 어디에도 쓰이지 않는 파일만 지워요. 지운 파일은 되돌릴 수 없어요.',ok:'정리하기',danger:true}))return;
+   sb.disabled=true;try{const r=await sweep(0);toast(`${r.n}개, ${fmtB(r.bytes)}를 정리했어요.`)}catch(e){toast('정리하지 못했어요: '+(e.message||e),{err:1})}drawUsage()};
+ }catch(e){if($('#usageBox'))box.innerHTML=`<p class="hint">저장 공간을 계산하지 못했어요. (${esc(e.message||e)})</p>`}}
 function drawFonts(){
  const grid=$('#fgrid');if(!grid)return;const m=meta();const cur=(fontSlot==='body'?m.fonts?.body:m.fonts?.head)||'pretendard';
  const list=[...FONTS,...customFonts().map(f=>({...f,cat:'내 폰트'}))].filter(f=>(fontSlot==='head'||!f.head)&&(fontCat==='전체'||f.cat===fontCat));
@@ -1501,6 +1528,7 @@ function drawFonts(){
  $$('[data-fcat]').forEach(b=>b.onclick=()=>{fontCat=b.dataset.fcat;$$('[data-fcat]').forEach(x=>x.classList.toggle('on',x===b));drawFonts()});
  const up=$('#f-up');if(up&&!up.dataset.b){up.dataset.b=1;up.onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const st=$('#f-upst');
   if(!/\.(ttf|otf|woff2?)$/i.test(f.name)){toast('폰트 파일(.ttf .otf .woff .woff2)만 올릴 수 있어요.',{err:1});return}
+  if(f.size>5*1048576){toast(`폰트 파일은 5MB까지만 올릴 수 있어요 (이 파일은 ${fmtB(f.size)}). 더 가벼운 폰트나 목록의 무료 폰트를 이용해 주세요.`,{err:1});return}
   if(mode!=='cloud'){toast('폰트 파일은 온라인 저장소(Supabase)에 연결된 상태에서만 올릴 수 있어요.',{err:1});return}
   st.textContent=`업로드 중… (${(f.size/1048576).toFixed(1)}MB)`;
   try{const ext=f.name.split('.').pop().toLowerCase();const type=f.type||({ttf:'font/ttf',otf:'font/otf',woff:'font/woff',woff2:'font/woff2'}[ext]);const url=await upFile(new Blob([f],{type}),ext);
@@ -1519,9 +1547,9 @@ A.addGFont=async()=>{const n=$('#f-gname').value.trim().replace(/\s+/g,' ');if(!
 A.setPat=async a=>{await saveMeta({pattern:a.dataset.p});applyLook();render()};
 let pImg=null;
 function bindProfileForm(){const i=$('#s-img');if(!i)return;pImg=null;const pr=meta().profile||{};
- i.onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{pImg=await storeImage(f);$('#s-prev').innerHTML=ava({...pImg,name:'T'});$('#s-imgx').hidden=false;toast('사진을 골랐어요. 저장을 눌러 주세요.')}catch(err){toast(err.message||'사진을 올리지 못했어요.',{err:1})}};
+ i.onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const prev=pImg;pImg=await storeImage(f);if(prev)rmIfUnused([prev.imageUrl]);$('#s-prev').innerHTML=ava({...pImg,name:'T'});$('#s-imgx').hidden=false;toast('사진을 골랐어요. 저장을 눌러 주세요.')}catch(err){toast(err.message||'사진을 올리지 못했어요.',{err:1})}};
  $('#s-imgx').onclick=()=>{pImg={imageUrl:'',imageData:''};$('#s-prev').innerHTML=ava({name:pr.name||'T'});$('#s-imgx').hidden=true}}
-A.saveBasic=async()=>{const pr=meta().profile||{};await saveMeta({siteName:$('#s-site').value.trim(),since:$('#s-since').value,profile:{...pr,...(pImg||{}),name:$('#s-name').value.trim(),mood:$('#s-mood').value.trim(),intro:$('#s-intro').value.trim(),links:$('#s-links').value.trim()}});pImg=null;render();toast('프로필을 저장했어요.')};
+A.saveBasic=async()=>{const pr=meta().profile||{},oldImg=pr.imageUrl;await saveMeta({siteName:$('#s-site').value.trim(),since:$('#s-since').value,profile:{...pr,...(pImg||{}),name:$('#s-name').value.trim(),mood:$('#s-mood').value.trim(),intro:$('#s-intro').value.trim(),links:$('#s-links').value.trim()}});pImg=null;rmIfUnused([oldImg]);render();toast('프로필을 저장했어요.')};
 A.applyTheme=async a=>{const id=a.dataset.id;editing=null;await saveMeta({activeTheme:id});applyLook();render();toast(`‘${(S.themes[id]||PALETTES.find(p=>p.id===id)).name}’ 팔레트를 적용했어요.`)};
 A.newTheme=()=>{const t=activeTheme();editing={id:'',name:t.name+' (내 버전)',colors:{...t.colors}};render();setTimeout(()=>$('#edWrap')?.scrollIntoView({behavior:'smooth',block:'start'}),50)};
 A.editTheme=a=>{const t=S.themes[a.dataset.id];editing={...t,colors:{...t.colors}};render()};
@@ -1566,7 +1594,9 @@ A.importData=()=>{const m=modal({title:'백업 불러오기',body:`<form class="
   ev.target.disabled=true;ev.target.textContent='불러오는 중…';let k=0;try{for(const c of COLS)for(const id in (d[c]||{})){const o=d[c][id];if(o&&typeof o==='object'){await put(c,await inlineToStorage({...o,id}));k++}}}catch(e){toast(e.message||'일부를 불러오지 못했어요.',{err:1})}m.close(true);applyLook();render();toast(`${k}건을 불러왔어요.`)}};
 A.wipe=async()=>{if(!await confirmBox({title:'모든 데이터를 삭제할까요?',msg:'탐사자, 일정, 시나리오, 관계, 팔레트, 프로필, 성향표 연결이 모두 삭제돼요. 되돌릴 수 없으니 먼저 백업 파일을 받아 두세요.',ok:'모두 삭제',danger:true}))return;
  if(!await confirmBox({title:'정말 삭제할까요?',msg:'마지막 확인이에요. 이 작업은 취소할 수 없어요.',ok:'영구 삭제',danger:true}))return;
- for(const c of COLS)for(const id of Object.keys(S[c]))await del(c,id).catch(()=>{});applyLook();render();toast('모든 데이터를 삭제했어요.')};
+ for(const c of COLS)for(const id of Object.keys(S[c]))await del(c,id).catch(()=>{});
+ if(mode==='cloud'){try{const L=await listMine();if(L.length)await SB.storage.from('site-files').remove(L.map(f=>ME.id+'/'+f.name))}catch(e){}}
+ applyLook();render();toast('모든 데이터를 삭제했어요.')};
 
 /* sample data */
 async function loadSample(){
